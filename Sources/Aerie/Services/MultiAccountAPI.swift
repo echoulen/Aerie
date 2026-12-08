@@ -356,6 +356,38 @@ actor MultiAccountAPI {
         return nil
     }
 
+    /// `owner/repo` as seen by the first account that can see it, tagged with
+    /// that account. Nil when no configured account can.
+    func lookupRepo(owner: String, repo: String) async -> RemoteRepo? {
+        let order = await accountsInOrder()
+        let tokens = await tokensByAccount()
+        for accountId in order {
+            guard let token = tokens[accountId],
+                  var found = await client.fetchRepo(owner: owner, repo: repo, token: token)
+            else { continue }
+            found.accountId = accountId
+            return found
+        }
+        return nil
+    }
+
+    /// Every repo any account can access, deduplicated (first account in
+    /// order wins the binding), each list kept in recently-pushed order.
+    func listAccessibleRepos() async -> [RemoteRepo] {
+        let order = await accountsInOrder()
+        let tokens = await tokensByAccount()
+        var seen = Set<String>()
+        var result: [RemoteRepo] = []
+        for accountId in order {
+            guard let token = tokens[accountId] else { continue }
+            for var repo in await client.listAccessibleRepos(token: token) where seen.insert(repo.id).inserted {
+                repo.accountId = accountId
+                result.append(repo)
+            }
+        }
+        return result
+    }
+
     // MARK: Fallback loop
 
     /// HTTP statuses that mean "this token can't see/authorize the resource, so

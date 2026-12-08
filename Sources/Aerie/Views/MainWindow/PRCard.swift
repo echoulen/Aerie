@@ -180,7 +180,10 @@ struct PRCard: View {
             if row.pr.autoMergeEnabled == true {
                 StatusPill(text: "Auto-merge", tone: .arc)
             }
-            StatusPill(text: localStatus.text, tone: localStatus.tone)
+            // A repo added by `owner/repo` has no checkout: no local-state pill.
+            if row.repo.localPath != nil {
+                StatusPill(text: localStatus.text, tone: localStatus.tone)
+            }
             // Behind its base → offer a one-click update, glued right after the
             // sync chip (never the actions column). `behind` is the local count
             // when checked out, nil when GitHub's the only one reporting BEHIND

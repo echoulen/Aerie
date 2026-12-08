@@ -76,11 +76,15 @@ enum SubprocessPATH {
 }
 
 struct LiveSubprocessRunner: SubprocessRunner {
+    /// Extra environment for every child (e.g. `GH_TOKEN`), on top of the
+    /// augmented `PATH`. Kept out of argv so secrets don't show in `ps`.
+    var extraEnvironment: [String: String] = [:]
+
     func run(_ command: String, _ args: [String], cwd: URL?) async throws -> (String, String, Int32) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = [command] + args
-        p.environment = SubprocessPATH.environment()
+        p.environment = SubprocessPATH.environment(extra: extraEnvironment)
         if let cwd { p.currentDirectoryURL = cwd }
         let outPipe = Pipe(); p.standardOutput = outPipe
         let errPipe = Pipe(); p.standardError  = errPipe
@@ -147,7 +151,7 @@ struct LiveSubprocessRunner: SubprocessRunner {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = [command] + args
-        p.environment = SubprocessPATH.environment()
+        p.environment = SubprocessPATH.environment(extra: extraEnvironment)
         if let cwd { p.currentDirectoryURL = cwd }
         let outPipe = Pipe(); p.standardOutput = outPipe
         let errPipe = Pipe(); p.standardError = errPipe

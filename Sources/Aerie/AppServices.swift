@@ -87,6 +87,8 @@ final class AppServices {
     /// not in the main window, so a merge started from the phone shows on the
     /// desktop card and survives the main window closing.
     let prActionStore = PRActionStore()
+    /// Aerie-owned clones that AI review reads PR heads from.
+    let reviewCheckout: any ReviewCheckout = LiveReviewCheckout()
     /// AI-review runs for every PR, shared by the desktop and the phone.
     private(set) lazy var aiReviewStore: AIReviewStore = makeAIReviewStore()
     /// The phone backend (off unless enabled in Settings · Mobile).
@@ -109,6 +111,9 @@ final class AppServices {
     /// Held here (rather than in a view) because the polling lifecycle must
     /// outlive any single window. Also gates `startPolling()`'s idempotency.
     private var focusSubscription: AnyCancellable?
+
+    /// Drops AI review clones of repos the user stopped tracking.
+    private var reposChangeSubscription: AnyCancellable?
 
     private init() throws {
         let db = try AppDatabase(url: AppDatabase.defaultURL())
@@ -190,6 +195,16 @@ final class AppServices {
         self.scheduler = scheduler
         self.focusObserver = focusObserver
         self.gitStatusDidChange = statusSubject
+        self.reposChangeSubscription = NotificationCenter.default
+            .publisher(for: .aerieReposDidChange)
+            .sink { [db, reviewCheckout] _ in
+                Task {
+                    guard let repos = try? await db.repos.all() else { return }
+                    await reviewCheckout.prune(keeping: Set(repos.map {
+                        "\($0.githubOwner)/\($0.githubRepo)".lowercased()
+                    }))
+                }
+            }
     }
 
     /// Starts focus-driven polling: the scheduler runs continuously and slows
@@ -252,7 +267,7 @@ final class AppServices {
     /// key spinning 6–15 s.) Pass `treeChanged` when the action rewrote the
     /// working tree, so status is re-read before FSEvents reports the writes.
     func refreshInBackground(_ repo: Repository, treeChanged: Bool = false) {
-        if treeChanged { workingTreeWatcher.markChanged(at: repo.localPath) }
+        if treeChanged, let path = repo.localPath { workingTreeWatcher.markChanged(at: path) }
         let scheduler = self.scheduler
         Task { await scheduler.refreshNow(repoIds: [repo.id], now: Date()) }
     }
@@ -340,11 +355,26 @@ final class AppServices {
                 let guidance = AIReviewGuidance.resolve(
                     firstPass: (try? await db.settings.getString(AIReviewGuidance.firstPassKey)) ?? nil,
                     followUp: (try? await db.settings.getString(AIReviewGuidance.followUpKey)) ?? nil)
-                return await claude.review(
-                    owner: r.repo.githubOwner, repo: r.repo.githubRepo, number: r.pr.number,
+                // Review the PR head from Aerie's own clone — never the user's
+                // checkout, which may sit on any branch (or not exist at all).
+                let owner = r.repo.githubOwner, name = r.repo.githubRepo
+                let token = await auth.token(for: r.repo.primaryAccountId)
+                let checkout: URL
+                do {
+                    checkout = try await reviewCheckout.prepare(
+                        owner: owner, repo: name, number: r.pr.number, token: token, onLine: onLine)
+                } catch is CancellationError {
+                    return .failed("AI Review 已取消。")
+                } catch {
+                    return .failed("無法取得 PR 原始碼:\(error.localizedDescription)")
+                }
+                let outcome = await claude.review(
+                    owner: owner, repo: name, number: r.pr.number,
                     title: r.pr.title, author: r.pr.authorLogin, sourceBranch: r.pr.sourceBranch,
                     diff: diff, followUp: followUp, guidance: guidance,
-                    localPath: r.repo.localPath, model: model, onLine: onLine)
+                    checkout: checkout, model: model, onLine: onLine)
+                await reviewCheckout.release(checkout, owner: owner, repo: name)
+                return outcome
             },
             resolveApprover: { [unowned self] in await resolveApprovers($0) },
             approve: { [unowned self] r, approver, body in

@@ -22,6 +22,18 @@ struct MergedPRRef: Sendable, Equatable {
     let mergedAt: Date
 }
 
+/// A GitHub repo as the add-by-name flow sees it. `accountId` is the account
+/// whose token found it (set by `MultiAccountAPI`; the client leaves it nil).
+struct RemoteRepo: Sendable, Equatable, Identifiable {
+    let owner: String
+    let name: String
+    let defaultBranch: String
+    let isPrivate: Bool
+    var accountId: UUID? = nil
+    var id: String { "\(owner)/\(name)".lowercased() }
+    var fullName: String { "\(owner)/\(name)" }
+}
+
 struct RateLimitSnapshot: Sendable, Equatable {
     let remaining: Int
     let resetEpoch: TimeInterval
@@ -133,6 +145,13 @@ protocol GitHubAPIClient: Sendable {
     /// existential in `MultiAccountAPI`.
     func repoIsVisible(owner: String, repo: String, token: String) async -> Bool
 
+    /// `owner/repo` with its default branch, or nil if this token can't see it.
+    func fetchRepo(owner: String, repo: String, token: String) async -> RemoteRepo?
+
+    /// Repos this token can access (own, collaborator, org member), most
+    /// recently pushed first, capped. Empty on any failure.
+    func listAccessibleRepos(token: String) async -> [RemoteRepo]
+
     /// Fetches the changed files (with per-file unified-diff `patch`) for a PR —
     /// the data behind the code-review screen. Paginated server-side; the live
     /// client walks pages up to a cap. Declared on the protocol (with an
@@ -185,6 +204,9 @@ protocol GitHubAPIClient: Sendable {
 }
 
 extension GitHubAPIClient {
+    func fetchRepo(owner: String, repo: String, token: String) async -> RemoteRepo? { nil }
+    func listAccessibleRepos(token: String) async -> [RemoteRepo] { [] }
+
     /// Default probe: list the repo's open PRs and treat 401/403/404 (the
     /// client maps an invisible private repo to 404) as "not visible". Any
     /// other failure (network, decode) also reads as not-visible so the caller
@@ -548,6 +570,98 @@ actor LiveGitHubAPIClient: GitHubAPIClient {
         }
         guard let decoded = try? JSONDecoder().decode(Resp.self, from: data) else { return false }
         return decoded.data.repository != nil
+    }
+
+    // MARK: fetchRepo / listAccessibleRepos
+
+    private static let repoInfoQuery: String = """
+    query($owner: String!, $repo: String!) {
+      repository(owner: $owner, name: $repo) {
+        name isPrivate owner { login } defaultBranchRef { name }
+      }
+    }
+    """
+
+    private static let accessibleReposQuery: String = """
+    query($after: String) {
+      viewer {
+        repositories(first: 100, after: $after, orderBy: {field: PUSHED_AT, direction: DESC},
+                     affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+                     ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
+          nodes { name isPrivate owner { login } defaultBranchRef { name } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+    """
+
+    private struct RepoNode: Decodable {
+        struct Owner: Decodable { let login: String }
+        struct Ref: Decodable { let name: String }
+        let name: String
+        let isPrivate: Bool
+        let owner: Owner
+        let defaultBranchRef: Ref?
+        var remote: RemoteRepo {
+            RemoteRepo(owner: owner.login, name: name,
+                       defaultBranch: defaultBranchRef?.name ?? "main", isPrivate: isPrivate)
+        }
+    }
+
+    /// Best-effort GraphQL POST: nil on any transport/HTTP/decode failure.
+    private func graphQL<T: Decodable>(_ query: String, _ variables: [String: Any], token: String) async -> T? {
+        var request = URLRequest(url: URL(string: "https://api.github.com/graphql")!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        guard let body = try? JSONSerialization.data(withJSONObject: ["query": query, "variables": variables])
+        else { return nil }
+        request.httpBody = body
+        guard let (data, response) = try? await session.data(for: request) else { return nil }
+        let http = response as? HTTPURLResponse
+        recordRateLimit(token: token, response: http)
+        guard let status = http?.statusCode, (200...299).contains(status) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    func fetchRepo(owner: String, repo: String, token: String) async -> RemoteRepo? {
+        struct Resp: Decodable {
+            struct DataLayer: Decodable { let repository: RepoNode? }
+            let data: DataLayer
+        }
+        let resp: Resp? = await graphQL(Self.repoInfoQuery, ["owner": owner, "repo": repo], token: token)
+        return resp?.data.repository?.remote
+    }
+
+    func listAccessibleRepos(token: String) async -> [RemoteRepo] {
+        struct Resp: Decodable {
+            struct DataLayer: Decodable {
+                struct Viewer: Decodable {
+                    struct Conn: Decodable {
+                        struct PageInfo: Decodable { let hasNextPage: Bool; let endCursor: String? }
+                        let nodes: [RepoNode]
+                        let pageInfo: PageInfo
+                    }
+                    let repositories: Conn
+                }
+                let viewer: Viewer
+            }
+            let data: DataLayer
+        }
+        var repos: [RemoteRepo] = []
+        var after: String?
+        // 5 pages × 100: plenty for a picker, bounded for huge org members.
+        for _ in 0..<5 {
+            var vars: [String: Any] = [:]
+            if let after { vars["after"] = after }
+            guard let resp: Resp = await graphQL(Self.accessibleReposQuery, vars, token: token) else { break }
+            let conn = resp.data.viewer.repositories
+            repos += conn.nodes.map(\.remote)
+            guard conn.pageInfo.hasNextPage, let next = conn.pageInfo.endCursor else { break }
+            after = next
+        }
+        return repos
     }
 
     // MARK: mergePR

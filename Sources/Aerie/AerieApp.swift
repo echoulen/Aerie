@@ -273,14 +273,14 @@ struct MainShell: View {
                     do {
                         let token = await services.auth.token(for: row.repo.primaryAccountId)
                         _ = try await services.gitService.hardResetToOrigin(
-                            repoAt: row.repo.localPath,
+                            repoAt: row.localPath,
                             defaultBranch: row.repo.defaultBranch,
                             token: token
                         )
                         if let merged = row.mergedBranch {
                             do {
                                 try await services.gitService.deleteLocalBranch(
-                                    repoAt: row.repo.localPath, branch: merged.branch)
+                                    repoAt: row.localPath, branch: merged.branch)
                             } catch {
                                 NSLog("Reset succeeded but couldn't delete merged branch \(merged.branch): \(error.localizedDescription)")
                             }
@@ -293,7 +293,7 @@ struct MainShell: View {
                 },
                 onDiscardConfirmed: { row in
                     do {
-                        try await services.gitService.discardUnstaged(repoAt: row.repo.localPath)
+                        try await services.gitService.discardUnstaged(repoAt: row.localPath)
                         services.refreshInBackground(row.repo, treeChanged: true)
                         return nil
                     } catch {
@@ -333,7 +333,7 @@ struct MainShell: View {
                 onDeleteWorktreeConfirmed: { row, wt in
                     do {
                         try await services.gitService.removeWorktree(
-                            wt.path, mainWorktreeAt: row.repo.localPath, force: wt.isDirty)
+                            wt.path, mainWorktreeAt: row.localPath, force: wt.isDirty)
                         await reposVM.refresh()
                         return nil
                     } catch {

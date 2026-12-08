@@ -12,6 +12,10 @@ struct RepoRow: Equatable, Identifiable {
     /// The checked-out off-default branch's merged-PR info, when detected. Drives
     /// the `merged · #N` pill and the "Reset & delete branch" affordance.
     var mergedBranch: MergedBranchInfo? = nil
+
+    /// The repo's local checkout. Only repos with a local path become Repos
+    /// tab rows (`ReposViewModel.isShown`), so this always holds there.
+    var localPath: URL { repo.localPath! }
 }
 
 /// State machine for the Repos view.
@@ -45,6 +49,12 @@ final class ReposViewModel {
     /// recompute. Never persisted (the spec's "live, no DB" strategy).
     private var worktreesByRepo: [UUID: [WorktreeRow]] = [:]
 
+    /// The Repos tab shows only visible repos with a local checkout — a repo
+    /// added by `owner/repo` has no working tree to show.
+    nonisolated static func isShown(_ repo: Repository) -> Bool {
+        !repo.hidden && repo.localPath != nil
+    }
+
     init(db: AppDatabase, gitService: any GitService) {
         self.db = db
         self.gitService = gitService
@@ -55,7 +65,7 @@ final class ReposViewModel {
     /// and re-projects if anything changed.
     func refresh() async {
         do {
-            var all = try await db.repos.all().filter { !$0.hidden }
+            var all = try await db.repos.all().filter(Self.isShown)
             // A reorder's background persist may still be in flight; the DB
             // would hand back the OLD order and visibly snap the cards back,
             // then flip them forward once the writes land (the main window
@@ -89,7 +99,7 @@ final class ReposViewModel {
             // Stage 2 — recompute worktrees live and re-project if anything moved.
             var changed = false
             for (i, repo) in all.enumerated() {
-                let wts = await gitService.worktrees(mainWorktreeAt: repo.localPath)
+                let wts = await gitService.worktrees(mainWorktreeAt: rows[i].localPath)
                 if worktreesByRepo[repo.id] != wts {
                     worktreesByRepo[repo.id] = wts
                     changed = true
@@ -130,16 +140,16 @@ final class ReposViewModel {
     /// can't flash the old order onto the screen mid-persist.
     private var pendingOrderIds: [UUID]?
 
-    /// Rewrites `sort_order` so the visible repos take `orderedIds`' order
-    /// while hidden repos keep their original slots: walk the full old order,
+    /// Rewrites `sort_order` so the shown repos take `orderedIds`' order
+    /// while the rest (hidden, or without a local checkout) keep their original slots: walk the full old order,
     /// keep hidden entries in place, refill visible slots from the new order,
     /// then write sequential indices. Sequential (not value-recycling) so
     /// duplicate legacy sort_order values can't make the result ambiguous.
     private func persistVisibleOrder(_ orderedIds: [UUID]) async {
         guard let all = try? await db.repos.all(),
-              all.filter({ !$0.hidden }).count == orderedIds.count else { return }
+              all.filter(Self.isShown).count == orderedIds.count else { return }
         var nextVisible = orderedIds.makeIterator()
-        let merged: [UUID] = all.map { $0.hidden ? $0.id : (nextVisible.next() ?? $0.id) }
+        let merged: [UUID] = all.map { Self.isShown($0) ? (nextVisible.next() ?? $0.id) : $0.id }
         for (i, id) in merged.enumerated() {
             try? await db.repos.setSortOrder(id: id, i)
         }

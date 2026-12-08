@@ -55,6 +55,21 @@ final class AddRepoSheetViewModel {
     /// snapshot tests don't hit the network.
     var resolveAccount: (DetectedRepo) async -> UUID? = { _ in nil }
 
+    // MARK: By name (no local checkout)
+
+    /// The `owner/repo` field; also filters `suggestions`.
+    var query: String = ""
+    private(set) var remoteRepos: [RemoteRepo] = []
+    private(set) var isLoadingRemote = false
+    private(set) var isLookingUp = false
+    private(set) var remoteError: String?
+    /// Lowercased `owner/repo` of repos already tracked — kept out of suggestions.
+    var trackedIds: Set<String> = []
+    /// Injected: every repo the accounts can access (`MultiAccountAPI`).
+    var loadRemoteRepos: () async -> [RemoteRepo] = { [] }
+    /// Injected: look up one `owner/repo` across accounts.
+    var lookupRepo: (String, String) async -> RemoteRepo? = { _, _ in nil }
+
     private let detector: RepoDetector
 
     init(detector: RepoDetector = RepoDetector(), accounts: [GitHubAccount] = []) {
@@ -65,7 +80,69 @@ final class AddRepoSheetViewModel {
     func reset() {
         state = .empty
         selectedAccountId = nil
+        query = ""
+        remoteError = nil
     }
+
+    func loadRemote() async {
+        isLoadingRemote = true
+        remoteRepos = await loadRemoteRepos()
+        isLoadingRemote = false
+    }
+
+    /// Up to six untracked accessible repos matching the field (most recently
+    /// pushed first when it's empty).
+    var suggestions: [RemoteRepo] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return Array(remoteRepos
+            .filter { !trackedIds.contains($0.id) && (q.isEmpty || $0.id.contains(q)) }
+            .prefix(6))
+    }
+
+    /// `owner/repo` from the field, also accepting a pasted GitHub URL
+    /// (`https://github.com/owner/repo[.git][/…]`). Nil if it isn't one.
+    static func parseFullName(_ raw: String) -> (owner: String, repo: String)? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["https://", "http://", "github.com/", "www.github.com/"] where s.lowercased().hasPrefix(prefix) {
+            s = String(s.dropFirst(prefix.count))
+        }
+        if s.lowercased().hasPrefix("github.com/") { s = String(s.dropFirst("github.com/".count)) }
+        let parts = s.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        let owner = String(parts[0])
+        var repo = String(parts[1])
+        if repo.hasSuffix(".git") { repo = String(repo.dropLast(4)) }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        guard !owner.isEmpty, !repo.isEmpty,
+              owner.unicodeScalars.allSatisfy(allowed.contains),
+              repo.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return (owner, repo)
+    }
+
+    /// Resolves the typed `owner/repo` to a repo an account can see (from the
+    /// loaded list when it's there, else a lookup). Sets `remoteError` and
+    /// returns nil when it can't.
+    func resolveTyped() async -> RemoteRepo? {
+        remoteError = nil
+        guard let (owner, repo) = Self.parseFullName(query) else {
+            remoteError = "Enter a repository as owner/repo."
+            return nil
+        }
+        let id = "\(owner)/\(repo)".lowercased()
+        if trackedIds.contains(id) {
+            remoteError = "\(owner)/\(repo) is already in your fleet."
+            return nil
+        }
+        if let known = remoteRepos.first(where: { $0.id == id }) { return known }
+        isLookingUp = true
+        defer { isLookingUp = false }
+        guard let found = await lookupRepo(owner, repo) else {
+            remoteError = "None of your accounts can see \(owner)/\(repo)."
+            return nil
+        }
+        return found
+    }
+
 
     /// Move to `.detecting` immediately so the UI flips, then run the
     /// detector. The intermediate state is preserved on cancellation
@@ -138,6 +215,8 @@ struct AddRepoSheet: View {
     /// Called with the detected repo and the account the user resolved/picked
     /// in the sheet (nil falls through to the detector suggestion in `add`).
     var onAdd: (DetectedRepo, UUID?) -> Void
+    /// Called with a repo picked/typed by name (no local checkout).
+    var onAddRemote: (RemoteRepo) -> Void = { _ in }
 
     private static let surface = Color(red: 28/255, green: 26/255, blue: 32/255).opacity(0.82)
 
@@ -208,12 +287,12 @@ struct AddRepoSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             SectionEyebrow(text: "Add repository")
-            Text("Point Aerie at a local git repository")
+            Text("Track a GitHub repository")
                 .aerieFont(AerieFont.custom(.sans, size: 18).weight(.medium))
                 .foregroundStyle(AerieColor.text1)
-            (Text("Aerie reads ")
-                + Text(".git/").font(AerieFont.code(12).resolve(scale: fontScale))
-                + Text(" for state and uses the origin URL to find the matching GitHub repo."))
+            (Text("No clone needed — AI review fetches the code when it runs. Drop a local checkout instead to also get its ")
+                + Text("git status").font(AerieFont.code(12).resolve(scale: fontScale))
+                + Text(" and worktrees on the Repos tab."))
                 .aerieFont(AerieFont.custom(.sans, size: 13))
                 .foregroundStyle(AerieColor.text3)
                 .lineSpacing(4)
@@ -230,6 +309,12 @@ struct AddRepoSheet: View {
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            remoteSection
+                .padding(.horizontal, 28)
+                .padding(.bottom, 18)
+            SectionEyebrow(text: "Or a local checkout")
+                .padding(.horizontal, 28)
+                .padding(.bottom, 8)
             dropZone
                 .padding(.top, 4)
                 .padding(.horizontal, 28)
@@ -239,6 +324,66 @@ struct AddRepoSheet: View {
                     .padding(.horizontal, 28)
                     .padding(.bottom, 18)
             }
+        }
+    }
+
+    // MARK: - By name
+
+    private var remoteSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionEyebrow(text: "From GitHub")
+            HStack(spacing: 8) {
+                TextField("owner/repo", text: $viewModel.query)
+                    .textFieldStyle(.plain)
+                    .aerieFont(AerieFont.code(12.5))
+                    .foregroundStyle(AerieColor.text1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .dialogInset(fill: Color.black.opacity(0.30))
+                    .onSubmit(addTyped)
+                Button(viewModel.isLookingUp ? "Looking up…" : "Add", action: addTyped)
+                    .buttonStyle(.hud(.standard))
+                    .disabled(viewModel.isLookingUp
+                              || AddRepoSheetViewModel.parseFullName(viewModel.query) == nil)
+            }
+            if let err = viewModel.remoteError {
+                Text(err)
+                    .aerieFont(AerieFont.custom(.sans, size: 12))
+                    .foregroundStyle(AerieColor.err)
+            }
+            if viewModel.isLoadingRemote && viewModel.remoteRepos.isEmpty {
+                Text("Loading your repositories…")
+                    .aerieFont(AerieFont.small())
+                    .foregroundStyle(AerieColor.text3)
+            }
+            ForEach(viewModel.suggestions) { remote in
+                remoteRow(remote)
+            }
+        }
+    }
+
+    private func remoteRow(_ remote: RemoteRepo) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: remote.isPrivate ? "lock" : "book.closed")
+                .font(.system(size: 12))
+                .foregroundStyle(AerieColor.text3)
+                .frame(width: 14)
+            Text(remote.fullName)
+                .aerieFont(AerieFont.code(12.5))
+                .foregroundStyle(AerieColor.text1)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Add") { onAddRemote(remote) }
+                .buttonStyle(.hud(.ghost, size: .small))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func addTyped() {
+        Task {
+            if let remote = await viewModel.resolveTyped() { onAddRemote(remote) }
         }
     }
 
@@ -264,7 +409,7 @@ struct AddRepoSheet: View {
             browseButton
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
+        .padding(.vertical, 24)
         .padding(.horizontal, 24)
         .background(
             RoundedRectangle(cornerRadius: AerieMetric.radiusCard, style: .continuous)

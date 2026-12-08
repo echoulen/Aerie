@@ -31,7 +31,7 @@ struct DialogRemoveRepo: View {
                         .aerieFont(AerieFont.custom(.sans, size: 13))
                         .foregroundStyle(AerieColor.text1)
                 )),
-                KVList.Row("path", AnyView(mono(repo.localPath.path))),
+                KVList.Row("path", AnyView(mono(repo.localPath?.path ?? "no local checkout"))),
                 KVList.Row("github", AnyView(mono("\(repo.githubOwner)/\(repo.githubRepo)"))),
                 KVList.Row("will delete", AnyView(
                     Text("nothing — files are untouched")

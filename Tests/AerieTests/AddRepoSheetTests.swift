@@ -111,4 +111,57 @@ final class AddRepoSheetTests: XCTestCase {
         vm.selectAccount(suggested)
         assertSnapshot(of: host(vm), as: .image(size: CGSize(width: 720, height: 600)))
     }
+
+    func test_parseFullName_acceptsOwnerRepoAndURLs() {
+        for raw in ["octo/demo", " octo/demo ", "https://github.com/octo/demo",
+                    "https://github.com/octo/demo.git", "github.com/octo/demo/pull/3"] {
+            let parsed = AddRepoSheetViewModel.parseFullName(raw)
+            XCTAssertEqual(parsed?.owner, "octo", raw)
+            XCTAssertEqual(parsed?.repo, "demo", raw)
+        }
+        for raw in ["", "octo", "octo/ de mo", "/demo"] {
+            XCTAssertNil(AddRepoSheetViewModel.parseFullName(raw), raw)
+        }
+    }
+
+    func test_resolveTyped_usesLookup_andReportsFailures() async {
+        let vm = AddRepoSheetViewModel()
+        let acct = UUID()
+        vm.lookupRepo = { owner, repo in
+            repo == "demo" ? RemoteRepo(owner: owner, name: repo, defaultBranch: "main",
+                                        isPrivate: false, accountId: acct) : nil
+        }
+        vm.trackedIds = ["octo/tracked"]
+
+        vm.query = "octo/demo"
+        let found = await vm.resolveTyped()
+        XCTAssertEqual(found?.accountId, acct)
+        XCTAssertNil(vm.remoteError)
+
+        vm.query = "octo/nope"
+        let missing = await vm.resolveTyped()
+        XCTAssertNil(missing)
+        XCTAssertNotNil(vm.remoteError)
+
+        vm.query = "Octo/Tracked"
+        let tracked = await vm.resolveTyped()
+        XCTAssertNil(tracked)
+        XCTAssertNotNil(vm.remoteError)
+    }
+
+    func test_suggestions_filterByQuery_andHideTracked() async {
+        let vm = AddRepoSheetViewModel()
+        vm.loadRemoteRepos = {
+            ["octo/alpha", "octo/beta", "acme/alpha-web"].map {
+                let p = $0.split(separator: "/")
+                return RemoteRepo(owner: String(p[0]), name: String(p[1]), defaultBranch: "main", isPrivate: false)
+            }
+        }
+        vm.trackedIds = ["octo/beta"]
+        await vm.loadRemote()
+
+        XCTAssertEqual(vm.suggestions.map(\.fullName), ["octo/alpha", "acme/alpha-web"])
+        vm.query = "alpha-"
+        XCTAssertEqual(vm.suggestions.map(\.fullName), ["acme/alpha-web"])
+    }
 }

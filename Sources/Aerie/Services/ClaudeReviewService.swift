@@ -365,7 +365,7 @@ protocol ClaudeReviewService: Sendable {
         owner: String, repo: String, number: Int,
         title: String, author: String, sourceBranch: String,
         diff: String, followUp: AIReviewFollowUp?, guidance: AIReviewGuidance,
-        localPath: URL, model: ClaudeModel,
+        checkout: URL, model: ClaudeModel,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> ClaudeReviewOutcome
 }
@@ -386,7 +386,7 @@ struct LiveClaudeReviewService: ClaudeReviewService {
         owner: String, repo: String, number: Int,
         title: String, author: String, sourceBranch: String,
         diff: String, followUp: AIReviewFollowUp?, guidance: AIReviewGuidance,
-        localPath: URL, model: ClaudeModel,
+        checkout: URL, model: ClaudeModel,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> ClaudeReviewOutcome {
         // 1. Claude installed?
@@ -395,10 +395,8 @@ struct LiveClaudeReviewService: ClaudeReviewService {
               !probe.0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return .failed("找不到 claude CLI。請先安裝 Claude Code 並確認可在終端機執行 `claude`。") }
 
-        // 2. cwd = repo checkout when present.
-        var isDir: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: localPath.path, isDirectory: &isDir)
-        let cwd: URL? = (exists && isDir.boolValue) ? localPath : nil
+        // 2. cwd = the PR-head checkout (see `ReviewCheckout`).
+        let cwd = checkout
 
         // 3. Prompt + streaming args.
         let prompt = ClaudeReviewPrompt.build(

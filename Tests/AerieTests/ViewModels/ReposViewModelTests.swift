@@ -321,4 +321,20 @@ final class ReposViewModelTests: XCTestCase {
         guard case .ready(let rows) = vm.state else { return XCTFail("expected .ready") }
         XCTAssertEqual(rows.map(\.repo.name), ["Alpha"], "repo stays listed on failure")
     }
+
+    func test_refresh_excludesReposWithoutLocalCheckout() async throws {
+        let db = try makeDB()
+        let acct = try insertAccount(db)
+        let local = try await insertRepo(db, accountId: acct, name: "Local")
+        let remote = Repository(id: UUID(), name: "Remote", localPath: nil, githubOwner: "o",
+                                githubRepo: "remote", defaultBranch: "main", primaryAccountId: acct,
+                                sortOrder: 1, hidden: false)
+        try await db.repos.insert(remote)
+
+        let vm = ReposViewModel(db: db, gitService: NoOpGitService())
+        await vm.refresh()
+
+        guard case .ready(let rows) = vm.state else { return XCTFail("Expected .ready, got \(vm.state)") }
+        XCTAssertEqual(rows.map(\.repo.id), [local.id])
+    }
 }
