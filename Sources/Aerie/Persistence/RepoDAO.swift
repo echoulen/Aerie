@@ -40,7 +40,7 @@ struct RepoDAO {
                 """,
                 arguments: [
                     r.name,
-                    r.localPath.path,
+                    r.localPath?.path,
                     r.githubOwner,
                     r.githubRepo,
                     r.defaultBranch,
@@ -152,7 +152,7 @@ struct RepoDAO {
         [
             r.id.uuidString,
             r.name,
-            r.localPath.path,
+            r.localPath?.path,
             r.githubOwner,
             r.githubRepo,
             r.defaultBranch,
@@ -168,11 +168,11 @@ struct RepoDAO {
         let accountString: String = row["account_id"]
         let hidden: Int = row["hidden"]
         let apiSyncDisabled: Int = row["api_sync_disabled"]
-        let localPath: String = row["local_path"]
+        let localPath: String? = row["local_path"]
         return Repository(
             id: UUID(uuidString: idString)!,
             name: row["name"],
-            localPath: URL(fileURLWithPath: localPath),
+            localPath: localPath.map { URL(fileURLWithPath: $0) },
             githubOwner: row["owner"],
             githubRepo: row["repo"],
             defaultBranch: row["default_branch"],

@@ -82,7 +82,7 @@ struct RepoSettingsRow: View {
                 .aerieFont(AerieFont.custom(.sans, size: 14.5).weight(.medium))
                 .foregroundStyle(AerieColor.text1)
                 .lineLimit(1)
-            Text(collapsedPath(repo.localPath.path))
+            Text(repo.localPath.map { collapsedPath($0.path) } ?? "no local checkout")
                 .aerieFont(AerieFont.code(11.5))
                 .foregroundStyle(AerieColor.text3)
                 .lineLimit(1)

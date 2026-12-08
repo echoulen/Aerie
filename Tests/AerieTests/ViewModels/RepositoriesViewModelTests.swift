@@ -356,4 +356,37 @@ final class RepositoriesViewModelTests: XCTestCase {
         // Also reflected in VM state after refresh inside setAccount.
         XCTAssertEqual(vm.repos.first?.primaryAccountId, acct2)
     }
+
+    func test_addRemote_insertsRepoWithoutLocalPath() async throws {
+        let db = try makeDB()
+        let acct = try insertAccount(db)
+        let vm = RepositoriesViewModel(db: db)
+        await vm.refresh()
+
+        let ok = await vm.addRemote(RemoteRepo(owner: "octo", name: "demo", defaultBranch: "trunk",
+                                               isPrivate: true, accountId: acct))
+
+        XCTAssertTrue(ok)
+        let repo = try XCTUnwrap(vm.repos.first)
+        XCTAssertNil(repo.localPath)
+        XCTAssertEqual(repo.name, "demo")
+        XCTAssertEqual(repo.githubOwner, "octo")
+        XCTAssertEqual(repo.defaultBranch, "trunk")
+        XCTAssertEqual(repo.primaryAccountId, acct)
+    }
+
+    func test_addRemote_rejectsAlreadyTrackedRepo() async throws {
+        let db = try makeDB()
+        let acct = try insertAccount(db)
+        try await insertRepo(db, accountId: acct, owner: "Octo", repo: "Demo")
+        let vm = RepositoriesViewModel(db: db)
+        await vm.refresh()
+
+        let ok = await vm.addRemote(RemoteRepo(owner: "octo", name: "demo", defaultBranch: "main",
+                                               isPrivate: false, accountId: acct))
+
+        XCTAssertFalse(ok)
+        XCTAssertEqual(vm.repos.count, 1)
+        XCTAssertNotNil(vm.error)
+    }
 }

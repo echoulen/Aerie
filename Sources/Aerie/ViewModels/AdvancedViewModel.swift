@@ -30,6 +30,9 @@ final class AdvancedViewModel {
     private(set) var pauseOnBlur: Bool = true
     private(set) var rateLimits: [AccountRateLimitSnapshot] = []
     private(set) var error: String?
+    /// Disk used by AI review's clones (`ReviewCheckout`); nil until measured.
+    private(set) var reviewCacheBytes: Int64?
+    private(set) var isClearingReviewCache = false
 
     static let defaultActive: TimeInterval = 30
     static let defaultBackground: TimeInterval = 300
@@ -38,13 +41,19 @@ final class AdvancedViewModel {
     private let cadenceApplier: (TimeInterval, TimeInterval) async -> Void
     private let rateLimitProvider: (UUID) async -> RateLimitSnapshot?
     private let accountsProvider: () async throws -> [GitHubAccount]
+    private let reviewCacheSize: () async -> Int64
+    private let reviewCacheClear: () async -> Void
 
     init(
         db: AppDatabase,
         cadenceApplier: @escaping (TimeInterval, TimeInterval) async -> Void,
         rateLimitProvider: @escaping (UUID) async -> RateLimitSnapshot?,
-        accountsProvider: (() async throws -> [GitHubAccount])? = nil
+        accountsProvider: (() async throws -> [GitHubAccount])? = nil,
+        reviewCacheSize: @escaping () async -> Int64 = { 0 },
+        reviewCacheClear: @escaping () async -> Void = {}
     ) {
+        self.reviewCacheSize = reviewCacheSize
+        self.reviewCacheClear = reviewCacheClear
         self.db = db
         self.cadenceApplier = cadenceApplier
         self.rateLimitProvider = rateLimitProvider
@@ -79,10 +88,18 @@ final class AdvancedViewModel {
                 snaps.append(AccountRateLimitSnapshot(account: acc, snapshot: snap))
             }
             rateLimits = snaps
+            reviewCacheBytes = await reviewCacheSize()
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    func clearReviewCache() async {
+        isClearingReviewCache = true
+        await reviewCacheClear()
+        reviewCacheBytes = await reviewCacheSize()
+        isClearingReviewCache = false
     }
 
     func setActiveCadence(_ seconds: TimeInterval) async {

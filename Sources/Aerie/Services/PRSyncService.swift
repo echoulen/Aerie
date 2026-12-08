@@ -74,10 +74,11 @@ actor PRSyncService {
             // permanent muted "Not checked out locally". Best-effort per PR: a
             // single branch's git failure must not drop the rest of the repo's
             // local-state refresh, nor block the `onChange` re-projection below.
-            for pr in result.value {
+            // A repo added by `owner/repo` has no checkout to inspect.
+            for pr in repo.localPath == nil ? [] : result.value {
                 do {
                     let localState = try await git.prLocalState(
-                        repoAt: repo.localPath,
+                        repoAt: repo.localPath!,
                         prId: pr.id,
                         sourceBranch: pr.sourceBranch
                     )

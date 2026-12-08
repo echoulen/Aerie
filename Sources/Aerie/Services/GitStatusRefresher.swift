@@ -39,18 +39,19 @@ struct GitStatusRefresher: Sendable {
     /// must not kill the polling loop.
     func refresh(repoId: UUID) async {
         do {
-            guard let repo = try await db.repos.find(id: repoId) else { return }
+            guard let repo = try await db.repos.find(id: repoId),
+                  let localPath = repo.localPath else { return }
 
             // Backoff first, then consume: consuming while still backed off
             // would drop a change that should be picked up once the interval
             // ends. Consume *before* the read so a write that lands mid-read
             // re-arms the flag for the next tick.
             guard !StatusReadPolicy.isInSlowBackoff(ledger.record(for: repoId), now: now()) else { return }
-            guard changes.consumeChange(at: repo.localPath) else { return }
+            guard changes.consumeChange(at: localPath) else { return }
 
             let started = ContinuousClock.now
             let status = try await gitService.readStatus(
-                at: repo.localPath, repoId: repoId
+                at: localPath, repoId: repoId
             )
             let elapsed = started.duration(to: .now)
             ledger.set(StatusReadRecord(

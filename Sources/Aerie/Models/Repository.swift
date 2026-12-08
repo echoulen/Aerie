@@ -3,7 +3,10 @@ import Foundation
 struct Repository: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
-    var localPath: URL
+    /// The user's own checkout, when the repo was added from a folder. Nil
+    /// for a repo added by `owner/repo`: it gets PRs and Issues but no Repos
+    /// tab card, and AI review reads from Aerie's own cache clone either way.
+    var localPath: URL?
     var githubOwner: String
     var githubRepo: String
     var defaultBranch: String

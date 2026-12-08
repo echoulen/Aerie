@@ -75,6 +75,44 @@ final class RepositoriesViewModel {
         }
     }
 
+    /// Persists a repo picked/typed by `owner/repo` — no local checkout. It
+    /// gets PRs and Issues straight away; AI review clones it on demand.
+    /// A repo already tracked (by `owner/repo`) is rejected.
+    @discardableResult
+    func addRemote(_ remote: RemoteRepo) async -> Bool {
+        if accounts.isEmpty {
+            accounts = (try? await db.accounts.all()) ?? []
+        }
+        guard let accountId = remote.accountId ?? accounts.first?.id else {
+            error = "Add a GitHub account before adding a repository."
+            return false
+        }
+        if repos.contains(where: { "\($0.githubOwner)/\($0.githubRepo)".lowercased() == remote.id }) {
+            error = "\(remote.fullName) is already in your fleet."
+            return false
+        }
+        let repo = Repository(
+            id: UUID(),
+            name: remote.name,
+            localPath: nil,
+            githubOwner: remote.owner,
+            githubRepo: remote.name,
+            defaultBranch: remote.defaultBranch,
+            primaryAccountId: accountId,
+            sortOrder: (repos.map(\.sortOrder).max() ?? -1) + 1,
+            hidden: false
+        )
+        do {
+            try await db.repos.insert(repo)
+            await refresh()
+            await Self.postReposDidChange()
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
     /// Notifies the rest of the app (notably the main window's Repos tab) that
     /// the tracked repo set changed, so it can re-project without waiting for a
     /// polling tick. Posted on the main actor — `PassthroughSubject`/SwiftUI

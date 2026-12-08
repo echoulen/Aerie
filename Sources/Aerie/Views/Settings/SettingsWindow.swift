@@ -33,6 +33,7 @@ struct SettingsWindow: View {
         let db = svc.db
         let multiApi = svc.multiApi
         let scheduler = svc.scheduler
+        let reviewCheckout = svc.reviewCheckout
 
         let auth = svc.auth
         _accountsVM = State(initialValue: AccountsViewModel(
@@ -51,7 +52,9 @@ struct SettingsWindow: View {
             },
             rateLimitProvider: { accountId in
                 await multiApi.rateLimit(forAccount: accountId)
-            }
+            },
+            reviewCacheSize: { [reviewCheckout] in await reviewCheckout.cacheSize() },
+            reviewCacheClear: { [reviewCheckout] in await reviewCheckout.clearAll() }
         ))
         _aiModelVM = State(initialValue: AIModelViewModel(db: db))
         _aiReviewVM = State(initialValue: AIReviewGuidanceViewModel(db: db))
@@ -97,6 +100,10 @@ struct SettingsWindow: View {
                             onAdd: { detected, accountId in
                                 showAddRepo = false
                                 Task { await reposVM.add(detected, accountId: accountId) }
+                            },
+                            onAddRemote: { remote in
+                                showAddRepo = false
+                                Task { await reposVM.addRemote(remote) }
                             }
                         )
                         .frame(maxWidth: 640)
@@ -173,6 +180,10 @@ struct SettingsWindow: View {
         addRepoVM.resolveAccount = { detected in
             await api.resolveAccount(owner: detected.githubOwner, repo: detected.githubRepo)
         }
+        addRepoVM.lookupRepo = { owner, repo in await api.lookupRepo(owner: owner, repo: repo) }
+        addRepoVM.loadRemoteRepos = { await api.listAccessibleRepos() }
+        addRepoVM.trackedIds = Set(reposVM.repos.map { "\($0.githubOwner)/\($0.githubRepo)".lowercased() })
+        Task { await addRepoVM.loadRemote() }
     }
 
     @ViewBuilder

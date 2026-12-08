@@ -40,6 +40,9 @@ struct AdvancedScreen: View {
 
                 sectionEyebrow("BEHAVIOR").padding(.top, 28)
                 behaviorCard.padding(.top, 10)
+
+                sectionEyebrow("AI REVIEW CACHE").padding(.top, 28)
+                reviewCacheCard.padding(.top, 10)
             }
             .settingsPagePadding()
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -149,6 +152,35 @@ struct AdvancedScreen: View {
                     .foregroundStyle(AerieColor.text3)
             }
         }
+    }
+
+    // MARK: - AI review cache
+
+    private var reviewCacheCard: some View {
+        card {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Repository clones · \(reviewCacheSizeText)")
+                        .aerieFont(AerieFont.custom(.sans, size: 14))
+                        .foregroundStyle(AerieColor.text1)
+                    Text("AI review clones each repo once and reads PR code from it. Cleared clones are re-fetched on the next review.")
+                        .aerieFont(AerieFont.small())
+                        .foregroundStyle(AerieColor.text3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 16)
+                Button(viewModel.isClearingReviewCache ? "Clearing…" : "Clear") {
+                    Task { await viewModel.clearReviewCache() }
+                }
+                .buttonStyle(.hud(.ghost, size: .small))
+                .disabled(viewModel.isClearingReviewCache || (viewModel.reviewCacheBytes ?? 0) == 0)
+            }
+        }
+    }
+
+    private var reviewCacheSizeText: String {
+        guard let bytes = viewModel.reviewCacheBytes else { return "…" }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     // MARK: - Behavior

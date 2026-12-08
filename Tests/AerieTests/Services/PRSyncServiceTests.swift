@@ -396,4 +396,25 @@ final class PRSyncServiceTests: XCTestCase {
         let count = await fetcher.callCount()
         XCTAssertEqual(count, 1, "only the visible repo is fetched")
     }
+
+    func test_sync_repoWithoutLocalPath_cachesPRs_skipsLocalState() async throws {
+        let db = try makeDB()
+        let acct = try insertAccount(db)
+        let repo = Repository(id: UUID(), name: "remote", localPath: nil, githubOwner: "o",
+                              githubRepo: "remote", defaultBranch: "main", primaryAccountId: acct,
+                              sortOrder: 0, hidden: false)
+        try await db.repos.insert(repo)
+        let pr = makePR(repoId: repo.id, number: 1, sourceBranch: "feat/x")
+        let fetcher = StubPRFetcher()
+        await fetcher.setResult([pr], forRepo: repo.id)
+
+        // `git` would crash if touched — a repo without a checkout must not reach it.
+        let service = PRSyncService(db: db, api: fetcher, git: LiveGitService())
+        await service.sync(repoId: repo.id)
+
+        let cached = try await db.prCache.prs(forRepo: repo.id)
+        XCTAssertEqual(cached.map(\.number), [1])
+        let local = try await db.prLocalStateCache.state(forPr: pr.id)
+        XCTAssertNil(local)
+    }
 }

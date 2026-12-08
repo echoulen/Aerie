@@ -44,6 +44,11 @@ actor AppDatabase {
         m.registerMigration("v5") { db in
             try db.execute(sql: AppDatabase.schemaV5)
         }
+        // GRDB runs this with foreign keys off (checked at the end), so the
+        // child caches' `REFERENCES repos(id)` survive the table rebuild.
+        m.registerMigration("v6") { db in
+            try db.execute(sql: AppDatabase.schemaV6)
+        }
         return m
     }
 
@@ -144,5 +149,27 @@ actor AppDatabase {
     DROP INDEX IF EXISTS idx_mcp_activity_at;
     DROP TABLE IF EXISTS mcp_activity;
     DELETE FROM settings WHERE key LIKE 'mcp.%';
+    """
+
+    /// v6 — `repos.local_path` becomes nullable: a repo can be added by
+    /// `owner/repo` without a local checkout. SQLite can't drop `NOT NULL` in
+    /// place, so the table is rebuilt (same columns, same order).
+    static let schemaV6: String = """
+    CREATE TABLE repos_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        local_path TEXT,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        default_branch TEXT NOT NULL DEFAULT 'main',
+        account_id TEXT NOT NULL REFERENCES accounts(id),
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        hidden INTEGER NOT NULL DEFAULT 0,
+        api_sync_disabled INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO repos_new (id, name, local_path, owner, repo, default_branch, account_id, sort_order, hidden, api_sync_disabled)
+        SELECT id, name, local_path, owner, repo, default_branch, account_id, sort_order, hidden, api_sync_disabled FROM repos;
+    DROP TABLE repos;
+    ALTER TABLE repos_new RENAME TO repos;
     """
 }

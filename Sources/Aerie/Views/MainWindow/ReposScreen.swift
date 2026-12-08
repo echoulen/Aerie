@@ -203,7 +203,7 @@ struct ReposScreen: View {
     // MARK: - Actions
 
     private func handleOpen(_ row: RepoRow) {
-        NSWorkspace.shared.open(row.repo.localPath)
+        NSWorkspace.shared.open(row.localPath)
     }
 
     // MARK: - Drag-reorder

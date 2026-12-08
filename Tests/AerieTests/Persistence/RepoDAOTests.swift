@@ -280,4 +280,59 @@ final class RepoDAOTests: XCTestCase {
         let all = try await db.repos.all()
         XCTAssertEqual(all.map { $0.name }, ["Zulu", "Alpha", "Bravo"])
     }
+
+    func test_insertAndFind_withoutLocalPath() async throws {
+        let db = try makeDB()
+        let acct = try insertAccount(db)
+        var r = makeRepo(accountId: acct)
+        r.localPath = nil
+        try await db.repos.insert(r)
+
+        let found = try await db.repos.find(id: r.id)
+        XCTAssertEqual(found, r)
+        XCTAssertNil(found?.localPath)
+    }
+
+    /// A v5 database (local_path NOT NULL, with cache rows referencing the
+    /// repo) migrates to v6 keeping every row, and then accepts NULL paths.
+    func test_v6Migration_keepsRows_andAllowsNullLocalPath() async throws {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory() + UUID().uuidString + ".sqlite")
+        tempURLs.append(url)
+        let repoId = UUID(), acct = UUID()
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            var m = DatabaseMigrator()
+            m.registerMigration("v1") { try $0.execute(sql: AppDatabase.schemaV1) }
+            m.registerMigration("v2") { try $0.execute(sql: AppDatabase.schemaV2) }
+            m.registerMigration("v3") { try $0.execute(sql: AppDatabase.schemaV3) }
+            m.registerMigration("v4") { try $0.execute(sql: AppDatabase.schemaV4) }
+            m.registerMigration("v5") { try $0.execute(sql: AppDatabase.schemaV5) }
+            try m.migrate(queue)
+            try await queue.write { db in
+                try db.execute(sql: "INSERT INTO accounts (id, login, host) VALUES (?, 'a', 'github.com')",
+                               arguments: [acct.uuidString])
+                try db.execute(sql: """
+                    INSERT INTO repos (id, name, local_path, owner, repo, account_id, api_sync_disabled)
+                    VALUES (?, 'n', '/tmp/x', 'o', 'r', ?, 1)
+                    """, arguments: [repoId.uuidString, acct.uuidString])
+                try db.execute(sql: "INSERT INTO pr_cache (repo_id, number, payload_json, fetched_at) VALUES (?, 1, '{}', 0)",
+                               arguments: [repoId.uuidString])
+            }
+        }
+
+        let db = try AppDatabase(url: url)
+        let migrated = try await db.repos.find(id: repoId)
+        XCTAssertEqual(migrated?.localPath, URL(fileURLWithPath: "/tmp/x"))
+        XCTAssertEqual(migrated?.apiSyncDisabled, true)
+        let cacheRows = try await db.dbQueue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM pr_cache") }
+        XCTAssertEqual(cacheRows, 1)
+
+        var remote = makeRepo(accountId: acct, repo: "other")
+        remote.localPath = nil
+        try await db.repos.insert(remote)
+        // Child FKs still point at the rebuilt table: deleting cascades cleanly.
+        try await db.repos.delete(id: repoId)
+        let remaining = try await db.repos.all()
+        XCTAssertEqual(remaining.map(\.id), [remote.id])
+    }
 }

@@ -37,10 +37,10 @@ final class ClaudeReviewServiceTests: XCTestCase {
     }
     private func review(_ s: LiveClaudeReviewService, model: ClaudeModel = .sonnet5,
                         onLine: @escaping @Sendable (String) -> Void = { _ in },
-                        localPath: URL = URL(fileURLWithPath: "/tmp")) async -> ClaudeReviewOutcome {
+                        checkout: URL = URL(fileURLWithPath: "/tmp")) async -> ClaudeReviewOutcome {
         await s.review(owner: "echoulen", repo: "aerie", number: 42, title: "T",
                        author: "octocat", sourceBranch: "feat/x", diff: "DIFF", followUp: nil, guidance: .default,
-                       localPath: localPath, model: model, onLine: onLine)
+                       checkout: checkout, model: model, onLine: onLine)
     }
 
     func test_streamsProgress_andParsesVerdict() async {
@@ -118,10 +118,10 @@ final class ClaudeReviewServiceTests: XCTestCase {
         guard case .failed = outcome else { return XCTFail("\(outcome)") }
     }
 
-    func test_existingLocalPath_usedAsCwd() async {
+    func test_checkout_usedAsCwd() async {
         let r = StreamStubRunner()
         r.lines = [#"{"type":"result","result":"{\"verdict\":\"approve\",\"summary\":\"x\",\"issues\":[]}"}"#]
-        _ = await review(svc(r), localPath: URL(fileURLWithPath: "/tmp"))
+        _ = await review(svc(r), checkout: URL(fileURLWithPath: "/tmp"))
         XCTAssertEqual(r.lastCwd, URL(fileURLWithPath: "/tmp"))
     }
 
