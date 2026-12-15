@@ -79,6 +79,10 @@ struct LiveSubprocessRunner: SubprocessRunner {
     /// Extra environment for every child (e.g. `GH_TOKEN`), on top of the
     /// augmented `PATH`. Kept out of argv so secrets don't show in `ps`.
     var extraEnvironment: [String: String] = [:]
+    /// `stream` only: give the child a stdin pipe that stays open (instead of
+    /// the app's `/dev/null`). `claude auth login` reads stdin for a pasted code
+    /// when it isn't a TTY, and an immediate EOF would end the login.
+    var keepStdinOpen = false
 
     func run(_ command: String, _ args: [String], cwd: URL?) async throws -> (String, String, Int32) {
         let p = Process()
@@ -155,6 +159,7 @@ struct LiveSubprocessRunner: SubprocessRunner {
         if let cwd { p.currentDirectoryURL = cwd }
         let outPipe = Pipe(); p.standardOutput = outPipe
         let errPipe = Pipe(); p.standardError = errPipe
+        if keepStdinOpen { p.standardInput = Pipe() }
 
         // Drain stderr so a chatty child can't deadlock on a full stderr pipe.
         DispatchQueue.global().async {

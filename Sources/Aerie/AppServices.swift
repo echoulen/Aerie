@@ -352,6 +352,9 @@ final class AppServices {
                 // so Settings edits apply to the next click.
                 let storedModel = (try? await db.settings.getString(AIModelViewModel.settingsKey)) ?? nil
                 let model = ClaudeModel.resolve(stored: storedModel)
+                let accounts = ClaudeAccounts.live
+                let accountId = accounts.resolve(
+                    stored: (try? await db.settings.getString(ClaudeAccounts.settingsKey)) ?? nil)
                 let guidance = AIReviewGuidance.resolve(
                     firstPass: (try? await db.settings.getString(AIReviewGuidance.firstPassKey)) ?? nil,
                     followUp: (try? await db.settings.getString(AIReviewGuidance.followUpKey)) ?? nil)
@@ -372,7 +375,8 @@ final class AppServices {
                     owner: owner, repo: name, number: r.pr.number,
                     title: r.pr.title, author: r.pr.authorLogin, sourceBranch: r.pr.sourceBranch,
                     diff: diff, followUp: followUp, guidance: guidance,
-                    checkout: checkout, model: model, onLine: onLine)
+                    checkout: checkout, model: model,
+                    environment: accounts.environment(for: accountId), onLine: onLine)
                 await reviewCheckout.release(checkout, owner: owner, repo: name)
                 return outcome
             },

@@ -33,14 +33,14 @@ private final class StreamStubRunner: SubprocessRunner, @unchecked Sendable {
 
 final class ClaudeReviewServiceTests: XCTestCase {
     private func svc(_ runner: SubprocessRunner, idle: TimeInterval = 5, total: TimeInterval = 30) -> LiveClaudeReviewService {
-        LiveClaudeReviewService(runner: runner, idleTimeout: idle, totalTimeout: total)
+        LiveClaudeReviewService(makeRunner: { _ in runner }, idleTimeout: idle, totalTimeout: total)
     }
     private func review(_ s: LiveClaudeReviewService, model: ClaudeModel = .sonnet5,
                         onLine: @escaping @Sendable (String) -> Void = { _ in },
                         checkout: URL = URL(fileURLWithPath: "/tmp")) async -> ClaudeReviewOutcome {
         await s.review(owner: "echoulen", repo: "aerie", number: 42, title: "T",
                        author: "octocat", sourceBranch: "feat/x", diff: "DIFF", followUp: nil, guidance: .default,
-                       checkout: checkout, model: model, onLine: onLine)
+                       checkout: checkout, model: model, environment: [:], onLine: onLine)
     }
 
     func test_streamsProgress_andParsesVerdict() async {
@@ -75,6 +75,19 @@ final class ClaudeReviewServiceTests: XCTestCase {
         guard let i = r.lastArgs.firstIndex(of: "--tools") else { return XCTFail("missing --tools") }
         XCTAssertEqual(r.lastArgs[i + 1], "Read,Grep,Glob")
         XCTAssertTrue(r.lastArgs.contains("--include-partial-messages"))
+    }
+
+    func test_runsClaudeWithTheAccountEnvironment() async {
+        let r = StreamStubRunner()
+        r.lines = [#"{"type":"result","subtype":"success","result":"{\"verdict\":\"approve\",\"summary\":\"s\",\"issues\":[]}"}"#]
+        let seen = LockedBox<[String: String]>([:])
+        let s = LiveClaudeReviewService(makeRunner: { env in seen.set(env); return r })
+        let env = ["CLAUDE_CONFIG_DIR": "/Users/x/.claude-alt"]
+        _ = await s.review(owner: "o", repo: "r", number: 1, title: "T", author: "a", sourceBranch: "b",
+                           diff: "D", followUp: nil, guidance: .default, checkout: URL(fileURLWithPath: "/tmp"),
+                           model: .sonnet5, environment: env, onLine: { _ in })
+        XCTAssertEqual(seen.get(), env)
+        XCTAssertTrue(r.ranClaude)
     }
 
     func test_claudeMissing_fails_noStream() async {
@@ -132,4 +145,12 @@ final class ClaudeReviewServiceTests: XCTestCase {
         guard let i = r.lastArgs.firstIndex(of: "--model") else { return XCTFail("no --model flag") }
         XCTAssertEqual(r.lastArgs[i + 1], "claude-opus-5-5")
     }
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(_ v: T) { value = v }
+    func set(_ v: T) { lock.lock(); value = v; lock.unlock() }
+    func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
 }

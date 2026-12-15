@@ -365,19 +365,21 @@ protocol ClaudeReviewService: Sendable {
         owner: String, repo: String, number: Int,
         title: String, author: String, sourceBranch: String,
         diff: String, followUp: AIReviewFollowUp?, guidance: AIReviewGuidance,
-        checkout: URL, model: ClaudeModel,
+        checkout: URL, model: ClaudeModel, environment: [String: String],
         onLine: @escaping @Sendable (String) -> Void
     ) async -> ClaudeReviewOutcome
 }
 
 struct LiveClaudeReviewService: ClaudeReviewService {
-    private let runner: SubprocessRunner
+    /// Builds the runner for one review from the Claude account's environment
+    /// (`CLAUDE_CONFIG_DIR`, see `ClaudeAccounts.environment(for:)`).
+    private let makeRunner: @Sendable ([String: String]) -> SubprocessRunner
     private let idleTimeout: TimeInterval
     private let totalTimeout: TimeInterval
 
-    init(runner: SubprocessRunner = LiveSubprocessRunner(),
+    init(makeRunner: @escaping @Sendable ([String: String]) -> SubprocessRunner = { LiveSubprocessRunner(extraEnvironment: $0) },
          idleTimeout: TimeInterval = 600, totalTimeout: TimeInterval = 600) {
-        self.runner = runner
+        self.makeRunner = makeRunner
         self.idleTimeout = idleTimeout
         self.totalTimeout = totalTimeout
     }
@@ -386,9 +388,10 @@ struct LiveClaudeReviewService: ClaudeReviewService {
         owner: String, repo: String, number: Int,
         title: String, author: String, sourceBranch: String,
         diff: String, followUp: AIReviewFollowUp?, guidance: AIReviewGuidance,
-        checkout: URL, model: ClaudeModel,
+        checkout: URL, model: ClaudeModel, environment: [String: String],
         onLine: @escaping @Sendable (String) -> Void
     ) async -> ClaudeReviewOutcome {
+        let runner = makeRunner(environment)
         // 1. Claude installed?
         let probe = try? await runner.run("which", ["claude"])
         guard let probe, probe.2 == 0,
@@ -417,7 +420,6 @@ struct LiveClaudeReviewService: ClaudeReviewService {
         //    elapses. A box collects the final result text.
         let activity = ActivityClock()
         let finalText = TextBox()
-        let runner = self.runner
         let idle = idleTimeout, total = totalTimeout
 
         return await withTaskGroup(of: ReviewStep.self) { group -> ClaudeReviewOutcome in
